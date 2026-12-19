@@ -2774,6 +2774,8 @@
   "cc219dda86f357ab": "更新や再起動の後、中断されたスレッドを再開します。",
   "ed2b58aa84b4ca1c": "エージェントの作業中はスリープしない",
   "6422aaf10e826a7a": "エージェントの作業中はコンピューターがスリープしないようにします。ノートパソコンの蓋を閉じた場合はスリープします。",
+  "a7e402d382ca9ffc": "Only on AC power",
+  "1a6df737af55eda9": "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
   "b35682794f0edef1": "接続",
   "e629567149ce1724": "T3 アカウント",
   "d29aa6295b2ed960": "サインイン",

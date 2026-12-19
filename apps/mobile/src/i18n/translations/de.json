@@ -2861,6 +2861,8 @@
   "cc219dda86f357ab": "Unterbrochene Threads nach einem Update oder Neustart fortsetzen.",
   "ed2b58aa84b4ca1c": "Wach halten, während Agenten arbeiten",
   "6422aaf10e826a7a": "Verhindern, dass der Computer in den Ruhezustand wechselt, während Agenten arbeiten. Das Zuklappen eines Laptops versetzt ihn trotzdem in den Ruhezustand.",
+  "a7e402d382ca9ffc": "Only on AC power",
+  "1a6df737af55eda9": "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
   "b35682794f0edef1": "Verbindungen",
   "e629567149ce1724": "T3-Konto",
   "d29aa6295b2ed960": "anmelden",

@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type { HostPowerSnapshot, OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
@@ -19,6 +19,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
+import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
@@ -111,6 +112,19 @@ function inhibitorCommand(
     default:
       return undefined;
   }
+}
+
+export function shouldKeepAwake(input: {
+  readonly enabled: boolean;
+  readonly onlyOnAcPower: boolean;
+  readonly active: boolean;
+  readonly power: Pick<HostPowerSnapshot, "onBattery" | "stale">;
+}): boolean {
+  if (!input.enabled || !input.active) return false;
+  if (input.onlyOnAcPower && !input.power.stale && input.power.onBattery === "true") {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -286,20 +300,32 @@ export const layer = Layer.effectDiscard(
     const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
+    const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const active = yield* activeWork(hasActiveWork);
-    const enabled = Stream.unwrap(
+    const keepAwakeSettings = Stream.unwrap(
       Effect.gen(function* () {
         const changes = yield* settings.subscribeChanges;
         const current = yield* settings.getSettings.pipe(
-          Effect.map((value) => value.keepAwakeWhileAgentsWork),
-          Effect.orElseSucceed(() => true),
+          Effect.map((value) => ({
+            enabled: value.keepAwakeWhileAgentsWork,
+            onlyOnAcPower: value.keepAwakeOnlyOnAcPower,
+          })),
+          Effect.orElseSucceed(() => ({ enabled: true, onlyOnAcPower: false })),
         );
         return Stream.concat(
           Stream.succeed(current),
-          Stream.map(changes, (value) => value.keepAwakeWhileAgentsWork),
+          Stream.map(changes, (value) => ({
+            enabled: value.keepAwakeWhileAgentsWork,
+            onlyOnAcPower: value.keepAwakeOnlyOnAcPower,
+          })),
         );
       }),
+    );
+    const hostPower = Stream.unwrap(
+      Effect.map(hostPowerMonitor.snapshot, (initial) =>
+        Stream.concat(Stream.succeed(initial), hostPowerMonitor.streamChanges),
+      ),
     );
 
     const holdSubprocess = Effect.gen(function* () {
@@ -352,7 +378,14 @@ export const layer = Layer.effectDiscard(
 
     yield* forkParked(
       holdWhileWanted(
-        Stream.zipLatestWith(enabled, active, (on, busy) => on && busy),
+        Stream.zipLatestWith(
+          Stream.zipLatestWith(keepAwakeSettings, hostPower, (config, power) => ({
+            ...config,
+            power,
+          })),
+          active,
+          (state, busy) => shouldKeepAwake({ ...state, active: busy }),
+        ),
         hold,
       ).pipe(Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause }))),
     );

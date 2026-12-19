@@ -18,6 +18,51 @@ import {
   holdWindowsSleepInhibitorNative,
 } from "./windowsKeepAwake.ts";
 
+describe("KeepAwake.shouldKeepAwake", () => {
+  it("skips keeping awake on battery when AC power only is enabled, while allowing AC and unknown power", () => {
+    expect(
+      KeepAwake.shouldKeepAwake({
+        enabled: true,
+        onlyOnAcPower: false,
+        active: true,
+        power: { onBattery: "true", stale: false },
+      }),
+    ).toBe(true);
+    expect(
+      KeepAwake.shouldKeepAwake({
+        enabled: true,
+        onlyOnAcPower: true,
+        active: true,
+        power: { onBattery: "true", stale: false },
+      }),
+    ).toBe(false);
+    expect(
+      KeepAwake.shouldKeepAwake({
+        enabled: true,
+        onlyOnAcPower: true,
+        active: true,
+        power: { onBattery: "false", stale: false },
+      }),
+    ).toBe(true);
+    expect(
+      KeepAwake.shouldKeepAwake({
+        enabled: true,
+        onlyOnAcPower: true,
+        active: true,
+        power: { onBattery: "unknown", stale: false },
+      }),
+    ).toBe(true);
+    expect(
+      KeepAwake.shouldKeepAwake({
+        enabled: true,
+        onlyOnAcPower: true,
+        active: true,
+        power: { onBattery: "true", stale: true },
+      }),
+    ).toBe(true);
+  });
+});
+
 describe("KeepAwake.holdWhileWanted", () => {
   it.effect("keeps one hold across a gap shorter than the grace and releases after it", () =>
     Effect.gen(function* () {

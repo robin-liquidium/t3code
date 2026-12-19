@@ -2845,6 +2845,8 @@
   "cc219dda86f357ab": "Resume interrupted threads after an update or restart.",
   "ed2b58aa84b4ca1c": "Keep awake while agents work",
   "6422aaf10e826a7a": "Stop the computer from sleeping while agents work. Closing a laptop lid still sleeps it.",
+  "a7e402d382ca9ffc": "Only on AC power",
+  "1a6df737af55eda9": "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
   "b35682794f0edef1": "Connections",
   "e629567149ce1724": "T3 Account",
   "d29aa6295b2ed960": "sign in",

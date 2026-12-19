@@ -22695,5 +22695,9 @@
   "1c62629150f90c20": "このオーナーのすべてのリポジトリ",
   "d474542c17ada902": "上書きを追加",
   "8077d6efcae6cf94": "Issue 一覧を読み込んでいます",
-  "cd87cdd348f8dc82": "Issue 一覧を読み込めませんでした"
+  "cd87cdd348f8dc82": "Issue 一覧を読み込めませんでした",
+  "a7e402d382ca9ffc": "Only on AC power",
+  "1a6df737af55eda9": "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
+  "390d28c0694f77f9": "Reset keep awake on AC power only to default",
+  "083c1b101d4b67f3": "keep awake battery charger plugged in laptop power sleep caffeinate"
 }

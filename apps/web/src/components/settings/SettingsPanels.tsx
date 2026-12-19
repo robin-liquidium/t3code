@@ -627,6 +627,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork
       ? [gt`Keep awake while agents work`]
       : []),
+    ...(settings.keepAwakeOnlyOnAcPower !== DEFAULT_UNIFIED_SETTINGS.keepAwakeOnlyOnAcPower
+      ? [gt`Only on AC power`]
+      : []),
     ...(settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode
       ? [gt`New thread mode`]
       : []),
@@ -760,6 +763,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
+      keepAwakeOnlyOnAcPower: DEFAULT_UNIFIED_SETTINGS.keepAwakeOnlyOnAcPower,
       backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
       automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
       providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
@@ -2655,6 +2659,35 @@ export function MaintenanceSettingsPanel() {
                 updateSettings({ keepAwakeWhileAgentsWork: Boolean(checked) })
               }
               aria-label={gt`Keep awake while agents work`}
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["keepAwakeOnlyOnAcPower"]}
+          {...setting("keep-awake-only-on-ac-power")}
+          description={gt`Let a laptop on battery go to sleep normally while keeping it awake when plugged in.`}
+          resetAction={
+            settings.keepAwakeOnlyOnAcPower !== DEFAULT_UNIFIED_SETTINGS.keepAwakeOnlyOnAcPower ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset keep awake on AC power only to default`}
+                onClick={() =>
+                  updateSettings({
+                    keepAwakeOnlyOnAcPower: DEFAULT_UNIFIED_SETTINGS.keepAwakeOnlyOnAcPower,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["keepAwakeOnlyOnAcPower"]}
+              checked={settings.keepAwakeOnlyOnAcPower}
+              disabled={!settings.keepAwakeWhileAgentsWork}
+              onCheckedChange={(checked) =>
+                updateSettings({ keepAwakeOnlyOnAcPower: Boolean(checked) })
+              }
+              aria-label={gt`Only on AC power`}
             />
           }
         />

@@ -806,7 +806,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
-  KeepAwake.layer,
+  KeepAwake.layer.pipe(Layer.provide(layerHostPowerMonitor)),
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {

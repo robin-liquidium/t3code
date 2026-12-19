@@ -691,6 +691,24 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       onValueChange={(value) => write({ keepAwakeWhileAgentsWork: value })}
                     />
                   </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
+                      icon="bolt.circle"
+                      label={gt`Only on AC power`}
+                      subtitle={managedSubtitle(
+                        "keepAwakeOnlyOnAcPower",
+                        projectSelected
+                          ? gt`Environment-wide setting. Select All projects to change it.`
+                          : gt`Let a laptop on battery go to sleep normally while keeping it awake when plugged in.`,
+                      )}
+                      value={uniform("keepAwakeOnlyOnAcPower")}
+                      disabled={
+                        disabledFor("keepAwakeOnlyOnAcPower") ||
+                        uniform("keepAwakeWhileAgentsWork") === false
+                      }
+                      onValueChange={(value) => write({ keepAwakeOnlyOnAcPower: value })}
+                    />
+                  </View>
                 </SettingsSection>
                 {!projectSelected ? (
                   <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />

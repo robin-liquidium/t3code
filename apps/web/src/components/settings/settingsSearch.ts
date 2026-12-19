@@ -1013,6 +1013,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
   },
   {
+    id: "keep-awake-only-on-ac-power",
+    title: msg("Only on AC power"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("keep awake battery charger plugged in laptop power sleep caffeinate")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",

@@ -961,7 +961,8 @@ function MaintenanceSections(props: {
     key:
       | "enableProviderUpdateChecks"
       | "continueThreadsAfterServerUpdate"
-      | "keepAwakeWhileAgentsWork",
+      | "keepAwakeWhileAgentsWork"
+      | "keepAwakeOnlyOnAcPower",
     title: string,
     description: string,
   ) => ReactNode;
@@ -1010,6 +1011,15 @@ function MaintenanceSections(props: {
           m(
             msg(
               "Stop the computer from sleeping while agents work. Closing a laptop lid still sleeps it.",
+            ),
+          ),
+        )}
+        {props.toggle(
+          "keepAwakeOnlyOnAcPower",
+          m(msg("Only on AC power")),
+          m(
+            msg(
+              "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
             ),
           ),
         )}

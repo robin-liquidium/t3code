@@ -22516,5 +22516,9 @@
   "1c62629150f90c20": "이 소유자의 모든 저장소",
   "d474542c17ada902": "재정의 추가",
   "8077d6efcae6cf94": "이슈 목록 불러오는 중",
-  "cd87cdd348f8dc82": "이슈 목록을 불러올 수 없습니다"
+  "cd87cdd348f8dc82": "이슈 목록을 불러올 수 없습니다",
+  "a7e402d382ca9ffc": "Only on AC power",
+  "1a6df737af55eda9": "Let a laptop on battery go to sleep normally while keeping it awake when plugged in.",
+  "390d28c0694f77f9": "Reset keep awake on AC power only to default",
+  "083c1b101d4b67f3": "keep awake battery charger plugged in laptop power sleep caffeinate"
 }
