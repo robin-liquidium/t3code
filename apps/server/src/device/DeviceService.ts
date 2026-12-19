@@ -57,10 +57,13 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -86,6 +89,8 @@ import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
+
+const LOCAL_HELPER_IDLE_TIMEOUT = Duration.minutes(5);
 
 const isSshCommandError = Schema.is(SshCommandError);
 
@@ -280,6 +285,8 @@ export class DeviceService extends Context.Service<
       hostId?: DeviceHostId,
     ) => Effect.Effect<DeviceAgentReadiness | null, DeviceError>;
     readonly currentReadiness: (hostId?: DeviceHostId) => Effect.Effect<DeviceReadiness | null>;
+    /** Holds local device helpers open while an HTTP/WebSocket proxy request is active. */
+    readonly acquireProxyLease: (hostId: DeviceHostId) => Effect.Effect<Effect.Effect<void>>;
     readonly sessionsForThread: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<DeviceSession>>;
     /**
      * Other threads' sessions on a device that were handed their own agent-device session, so
@@ -351,6 +358,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ),
   installTool?: (tool: "hub" | "agent") => Effect.Effect<unknown, DeviceError>,
   launchers?: AgentDeviceLaunchers,
+  idleReap?: {
+    readonly scope: Scope.Scope;
+    readonly timeout?: Duration.Input;
+  },
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
@@ -440,8 +451,117 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       ),
     );
 
+  const idleTimeout: Duration.Input = idleReap?.timeout ?? LOCAL_HELPER_IDLE_TIMEOUT;
+  const activeLocalActivityRef = yield* Ref.make(0);
+  const idleReapStateRef = yield* Ref.make<{
+    readonly generation: number;
+    readonly fiber: Fiber.Fiber<void, never> | null;
+  }>({ generation: 0, fiber: null });
+
+  const hasLocalWork = (state: DeviceServiceState) =>
+    state.sessions.some((session) => session.hostId === LOCAL_DEVICE_HOST_ID) ||
+    (state.bootingDevices ?? []).some((device) => device.hostId === LOCAL_DEVICE_HOST_ID);
+
+  const cancelLocalIdleReap = Effect.gen(function* () {
+    const previous = yield* Ref.modify(idleReapStateRef, (current) => [
+      current.fiber,
+      { generation: current.generation + 1, fiber: null },
+    ]);
+    if (previous) yield* Fiber.interrupt(previous);
+  });
+
+  const reapLocalIfIdle = Effect.fn("DeviceService.reapLocalIfIdle")(
+    function* (expectedGeneration: number): Effect.fn.Return<void> {
+      yield* Ref.update(idleReapStateRef, (current) =>
+        current.generation === expectedGeneration ? { ...current, fiber: null } : current,
+      );
+      yield* lifecycleLock.withPermit(
+        Effect.gen(function* () {
+          if ((yield* Ref.get(idleReapStateRef)).generation !== expectedGeneration) return;
+          const localHost = hosts.get(LOCAL_DEVICE_HOST_ID);
+          if (!localHost) return;
+          if ((yield* localHost.current) === null) return;
+          if ((yield* Ref.get(activeLocalActivityRef)) > 0) return;
+          const { state } = yield* SynchronizedRef.get(stateRef);
+          if (hasLocalWork(state)) return;
+          yield* Effect.logInfo("Stopping idle local device helpers");
+          yield* localHost.stop;
+          const hostSummaries = yield* Effect.forEach(hosts.values(), (host) => host.summary);
+          const enabled = yield* readDeviceSettings.pipe(
+            Effect.map((current) => current.enabled),
+            Effect.orElseSucceed(() => false),
+          );
+          yield* publish((current) => ({
+            ...current,
+            hosts: hostSummaries,
+            ...(enabled
+              ? {
+                  hostStatus: "idle" as const,
+                  hostStatuses: {
+                    ...current.hostStatuses,
+                    [LOCAL_DEVICE_HOST_ID]: { status: "idle" as const },
+                  },
+                }
+              : {}),
+          }));
+        }),
+      );
+    },
+    (effect) => Effect.ignoreCause(effect),
+  );
+
+  const scheduleLocalIdleReap: Effect.Effect<void> = Effect.gen(function* () {
+    if (!idleReap) return;
+    yield* cancelLocalIdleReap;
+    const localHost = hosts.get(LOCAL_DEVICE_HOST_ID);
+    if (!localHost) return;
+    if ((yield* localHost.current) === null) return;
+    if ((yield* Ref.get(activeLocalActivityRef)) > 0) return;
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    if (hasLocalWork(state)) return;
+    const { generation } = yield* Ref.get(idleReapStateRef);
+    const fiber = yield* Effect.interruptible(Effect.sleep(idleTimeout)).pipe(
+      Effect.andThen(reapLocalIfIdle(generation)),
+      Effect.forkIn(idleReap.scope, { startImmediately: true }),
+    );
+    const kept = yield* Ref.modify(idleReapStateRef, (current) =>
+      current.generation === generation ? [true, { generation, fiber }] : [false, current],
+    );
+    if (!kept) yield* Fiber.interrupt(fiber);
+  }).pipe(Effect.uninterruptible);
+
+  const acquireProxyLease: DeviceService["Service"]["acquireProxyLease"] = (hostId) =>
+    hostId !== LOCAL_DEVICE_HOST_ID
+      ? Effect.succeed(Effect.void)
+      : Effect.gen(function* () {
+          yield* Ref.update(activeLocalActivityRef, (count) => count + 1);
+          yield* cancelLocalIdleReap;
+          let released = false;
+          return Effect.suspend(() => {
+            if (released) return Effect.void;
+            released = true;
+            return Ref.update(activeLocalActivityRef, (count) => Math.max(0, count - 1)).pipe(
+              Effect.andThen(scheduleLocalIdleReap),
+            );
+          }).pipe(Effect.uninterruptible);
+        }).pipe(Effect.uninterruptible);
+
+  const withLocalActivity = <A, E, R>(
+    hostId: DeviceHostId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    hostId !== LOCAL_DEVICE_HOST_ID
+      ? effect
+      : Effect.acquireUseRelease(
+          acquireProxyLease(hostId),
+          () => effect,
+          (release) => release,
+        );
+
   // Uninterruptible so a committed retirement always prunes, even if its caller is cancelled.
-  const publish = (update: (state: DeviceServiceState) => DeviceServiceState) =>
+  const publish = (
+    update: (state: DeviceServiceState) => DeviceServiceState,
+  ): Effect.Effect<DeviceServiceState> =>
     SynchronizedRef.modifyEffect(stateRef, ({ state }) => {
       const next = { ...update(state), revision: state.revision + 1 };
       const retired = state.sessions.some((session) => !next.sessions.includes(session));
@@ -450,6 +570,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
     }).pipe(
       Effect.tap(({ retired }) => (retired ? pruneLaunchers : Effect.void)),
+      Effect.tap(() => scheduleLocalIdleReap),
       Effect.map(({ next }) => next),
       Effect.uninterruptible,
     );
@@ -546,32 +667,36 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             "Device support is off. Enable it in the Device panel before installing or starting device tools.",
         });
       }
-      const ready = yield* host
-        .ensureReady((status, detail) =>
-          setHostStatus(host.id, { status, detail }).pipe(Effect.asVoid),
-        )
-        .pipe(
-          Effect.tapError((error) =>
-            setHostStatus(host.id, {
-              status: "failed",
-              detail:
-                (error._tag === "DeviceHostError" && actionableHostFailure(error)) || error.message,
-            }),
-          ),
-          Effect.mapError(
-            (error) =>
-              new DeviceHostUnavailableError({
-                hostId: host.id,
-                hostLabel: host.label,
-                reason:
-                  error._tag === "NodeRuntimeUnavailableError"
-                    ? nodeRuntimeUnavailableMessage("Local device support")
-                    : (actionableHostFailure(error) ??
-                      `Device support failed during ${error.step}.`),
-                cause: error,
+      const ready = yield* withLocalActivity(
+        host.id,
+        host
+          .ensureReady((status, detail) =>
+            setHostStatus(host.id, { status, detail }).pipe(Effect.asVoid),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              setHostStatus(host.id, {
+                status: "failed",
+                detail:
+                  (error._tag === "DeviceHostError" && actionableHostFailure(error)) ||
+                  error.message,
               }),
+            ),
+            Effect.mapError(
+              (error) =>
+                new DeviceHostUnavailableError({
+                  hostId: host.id,
+                  hostLabel: host.label,
+                  reason:
+                    error._tag === "NodeRuntimeUnavailableError"
+                      ? nodeRuntimeUnavailableMessage("Local device support")
+                      : (actionableHostFailure(error) ??
+                        `Device support failed during ${error.step}.`),
+                  cause: error,
+                }),
+            ),
           ),
-        );
+      );
       if (hosts.get(host.id) !== host)
         return yield* new DeviceHostUnavailableError({
           hostId: host.id,
@@ -606,36 +731,40 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const summary = yield* host.summary;
       if (summary.kind === "local" && !summary.platforms.some((platform) => platform.available))
         return null;
-      const ready = yield* host
-        .ensureAgentReady((phase, detail) =>
-          setHostStatus(host.id, { status: phase, detail }).pipe(Effect.asVoid),
-        )
-        .pipe(
-          Effect.tapError((error) =>
-            setHostStatus(host.id, {
-              status: "failed",
-              detail:
-                (error._tag === "DeviceHostError" && actionableHostFailure(error)) || error.message,
-            }),
-          ),
-          Effect.mapError(
-            (error) =>
-              new DeviceHostUnavailableError({
-                hostId: host.id,
-                hostLabel: host.label,
-                reason:
-                  error._tag === "NodeRuntimeUnavailableError"
-                    ? nodeRuntimeUnavailableMessage("Local device support")
-                    : error._tag === "DeviceHostTimeoutError"
-                      ? `Agent tools did not start within ${error.timeoutMs} ms.`
-                      : error._tag === "AgentDeviceStartError"
-                        ? error.message
-                        : (actionableHostFailure(error) ??
-                          `Device support failed during ${error.step}.`),
-                cause: error,
+      const ready = yield* withLocalActivity(
+        host.id,
+        host
+          .ensureAgentReady((phase, detail) =>
+            setHostStatus(host.id, { status: phase, detail }).pipe(Effect.asVoid),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              setHostStatus(host.id, {
+                status: "failed",
+                detail:
+                  (error._tag === "DeviceHostError" && actionableHostFailure(error)) ||
+                  error.message,
               }),
+            ),
+            Effect.mapError(
+              (error) =>
+                new DeviceHostUnavailableError({
+                  hostId: host.id,
+                  hostLabel: host.label,
+                  reason:
+                    error._tag === "NodeRuntimeUnavailableError"
+                      ? nodeRuntimeUnavailableMessage("Local device support")
+                      : error._tag === "DeviceHostTimeoutError"
+                        ? `Agent tools did not start within ${error.timeoutMs} ms.`
+                        : error._tag === "AgentDeviceStartError"
+                          ? error.message
+                          : (actionableHostFailure(error) ??
+                            `Device support failed during ${error.step}.`),
+                  cause: error,
+                }),
+            ),
           ),
-        );
+      );
       const hostSummaries = yield* Effect.forEach(hosts.values(), (candidate) => candidate.summary);
       yield* publish((state) => ({ ...state, hosts: hostSummaries }));
       yield* setHostStatus(host.id, { status: "ready" });
@@ -754,6 +883,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       }));
     } else {
       if (!next.enabled) {
+        yield* cancelLocalIdleReap;
         yield* Effect.forEach(hosts.values(), (host) => host.stop, { discard: true });
         failedListings.clear();
         discoveryDetails.clear();
@@ -1535,7 +1665,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       open,
       close,
       stopLocalHelpers: lifecycleLock.withPermit(
-        hosts.get(LOCAL_DEVICE_HOST_ID)?.stop ?? Effect.void,
+        cancelLocalIdleReap.pipe(
+          Effect.andThen(hosts.get(LOCAL_DEVICE_HOST_ID)?.stop ?? Effect.void),
+        ),
       ),
       shutdown,
       detail,
@@ -1547,6 +1679,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       readinessIfSupported,
       agentReadinessIfSupported,
       currentReadiness,
+      acquireProxyLease,
       sessionsForThread,
       agentClaims,
       releaseIdleClaim,
@@ -1762,6 +1895,7 @@ export const make = Effect.gen(function* () {
         ),
       ),
     launchers,
+    { scope },
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();

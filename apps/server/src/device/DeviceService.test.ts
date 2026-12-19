@@ -24,6 +24,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -150,6 +151,7 @@ const fixture = Effect.fn("fixture")(function* (
     readonly routesStreams?: boolean;
     readonly onClose?: Effect.Effect<"ok" | "missing" | "reject" | "http_error" | "malformed">;
     readonly onPlatformAvailability?: Effect.Effect<void>;
+    readonly idleReap?: Parameters<typeof DeviceService.makeWithHosts>[5];
   } = {},
 ) {
   const settings = yield* ServerSettings.ServerSettingsService.pipe(
@@ -173,6 +175,7 @@ const fixture = Effect.fn("fixture")(function* (
   };
   let booted = false;
   let shutDown = false;
+  let helperRunning = false;
   const connection = {
     online: true,
     kind: "local" as "local" | "ssh",
@@ -352,6 +355,7 @@ const fixture = Effect.fn("fixture")(function* (
       Effect.gen(function* () {
         if (runtimeFailure && runtimeFailure._tag !== "AgentDeviceStartError")
           return yield* runtimeFailure;
+        helperRunning = true;
         starts.push("start");
         yield* onPhase("installing", "Updating device hub from 0.9.0 to 0.10.1…");
         return ready;
@@ -359,6 +363,7 @@ const fixture = Effect.fn("fixture")(function* (
     ensureAgentReady: (onPhase) =>
       Effect.gen(function* () {
         if (runtimeFailure) return yield* runtimeFailure;
+        helperRunning = true;
         agentStarts.push("start");
         yield* onPhase("starting");
         return {
@@ -367,7 +372,7 @@ const fixture = Effect.fn("fixture")(function* (
         };
       }),
     current: Effect.sync(() =>
-      connection.online
+      connection.online && (!options.idleReap || helperRunning)
         ? {
             ...ready,
             ...(agentStarts.length > agentStops.length
@@ -385,6 +390,7 @@ const fixture = Effect.fn("fixture")(function* (
       agentStops.push("stop");
     }),
     stop: Effect.sync(() => {
+      helperRunning = false;
       starts.push("stop");
     }),
   };
@@ -393,6 +399,8 @@ const fixture = Effect.fn("fixture")(function* (
     undefined,
     () => Effect.succeed("/host.json"),
     installTool,
+    undefined,
+    options.idleReap,
   ).pipe(
     Effect.provide(NodeCrypto.layer),
     Effect.provideService(DeviceHost.DeviceHost, host),
@@ -2267,5 +2275,94 @@ describe("Android boot and stream readiness", () => {
         reason: "launch_failed",
       });
     }),
+  );
+});
+
+describe("idle local device helper reaping", () => {
+  it.effect(
+    "stops idle local helpers after the timeout when no sessions or proxy leases remain and restarts lazily",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.Scope;
+        const { service, starts, settings } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          { idleReap: { scope, timeout: Duration.minutes(5) } },
+        );
+        yield* settings.updateSettings({ enableDeviceSupport: true });
+
+        yield* service.list;
+        expect(starts).toEqual(["start"]);
+        expect((yield* service.state).hostStatus).toBe("ready");
+
+        // Activity before the deadline resets the idle timer.
+        yield* TestClock.adjust("4 minutes");
+        expect(starts).toEqual(["start"]);
+        yield* service.list;
+        yield* TestClock.adjust("4 minutes");
+        expect(starts).toEqual(["start", "start"]);
+
+        yield* TestClock.adjust("1 minute");
+        expect(starts).toEqual(["start", "start", "stop"]);
+        expect((yield* service.state).hostStatus).toBe("idle");
+        expect(yield* service.currentReadiness(LOCAL_DEVICE_HOST_ID)).toBeNull();
+
+        // Next device action lazily restarts the helpers.
+        yield* service.list;
+        expect(starts).toEqual(["start", "start", "stop", "start"]);
+        expect((yield* service.state).hostStatus).toBe("ready");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "keeps local helpers alive while a session or proxy lease is active and reaps once both end",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.Scope;
+        const { service, starts, settings, devices } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          { idleReap: { scope, timeout: Duration.minutes(5) } },
+        );
+        devices.push({
+          id: DeviceId.make("sim-1"),
+          name: "iPhone 17",
+          platform: "ios",
+          version: "iOS 18",
+          booted: true,
+          physical: false,
+        });
+        yield* settings.updateSettings({ enableDeviceSupport: true });
+
+        yield* service.open({
+          threadId: ThreadId.make("thread-idle"),
+          deviceId: DeviceId.make("sim-1"),
+          platform: "ios",
+        });
+        yield* TestClock.adjust("10 minutes");
+        expect(starts.filter((entry) => entry === "stop")).toHaveLength(0);
+
+        // Hold a proxy lease across session close; helpers must stay up until the lease releases.
+        const releaseProxy = yield* service.acquireProxyLease(LOCAL_DEVICE_HOST_ID);
+        yield* service.close({
+          threadId: ThreadId.make("thread-idle"),
+          deviceId: DeviceId.make("sim-1"),
+        });
+        yield* TestClock.adjust("10 minutes");
+        expect(starts.filter((entry) => entry === "stop")).toHaveLength(0);
+
+        yield* releaseProxy;
+        yield* TestClock.adjust("5 minutes");
+        expect(starts.filter((entry) => entry === "stop")).toHaveLength(1);
+        expect((yield* service.state).hostStatus).toBe("idle");
+      }).pipe(Effect.scoped),
   );
 });

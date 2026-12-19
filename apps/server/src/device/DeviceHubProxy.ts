@@ -141,10 +141,12 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   upstreamUrl: string,
   invalidated: Effect.Effect<void>,
   extraHeaders: Readonly<Record<string, string>> = {},
+  onDone: Effect.Effect<void> = Effect.void,
 ) {
   const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   const method = request.method;
   if (!HttpMethod.isHttpMethod(method)) {
+    yield* onDone;
     return HttpServerResponse.text("Method Not Allowed", { status: 405 });
   }
   const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
@@ -160,7 +162,7 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
           contentType: request.headers["content-type"],
         }),
   );
-  const response = yield* httpClient.execute(upstreamRequest);
+  const response = yield* httpClient.execute(upstreamRequest).pipe(Effect.onError(() => onDone));
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
     // A cookie from an upstream such as an Expo Simulators session's preview host would land on T3's origin.
@@ -184,11 +186,14 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   const body = headers["content-type"]?.startsWith("multipart/x-mixed-replace")
     ? repeatStillFrame(response.stream)
     : response.stream;
-  return HttpServerResponse.stream(body.pipe(Stream.interruptWhen(invalidated)), {
-    status: response.status,
-    headers,
-    ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
-  });
+  return HttpServerResponse.stream(
+    body.pipe(Stream.interruptWhen(invalidated), Stream.ensuring(onDone)),
+    {
+      status: response.status,
+      headers,
+      ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
+    },
+  );
 });
 
 const handler = Effect.gen(function* () {
@@ -228,6 +233,7 @@ const handler = Effect.gen(function* () {
   if (!ready) {
     return HttpServerResponse.text("Device hub is not running", { status: 503 });
   }
+  const releaseLease = yield* devices.acquireProxyLease(ready.hostId);
   // Consume the auth ticket here; never forward it to the hub.
   const upstreamSearch = new URLSearchParams(url.value.search);
   upstreamSearch.delete("wsTicket");
@@ -238,15 +244,20 @@ const handler = Effect.gen(function* () {
     screenshotDevice &&
     ["/vendor/serve-sim/api/screenshot", "/vendor/serve-emu/api/screenshot"].includes(hubPath)
   ) {
-    const { png } = yield* devices.screenshot({ hostId: ready.hostId, deviceId: screenshotDevice });
+    const { png } = yield* devices
+      .screenshot({ hostId: ready.hostId, deviceId: screenshotDevice })
+      .pipe(Effect.ensuring(releaseLease));
     return HttpServerResponse.uint8Array(png, {
       contentType: "image/png",
       headers: { "cache-control": "no-store, no-transform" },
     });
   }
   // Hosts with several upstreams (one per cloud session) route and authenticate requests themselves.
-  const routed = ready.upstream ? yield* ready.upstream(hubPath, upstreamSearch) : undefined;
+  const routed = ready.upstream
+    ? yield* ready.upstream(hubPath, upstreamSearch).pipe(Effect.onError(() => releaseLease))
+    : undefined;
   if (routed === null) {
+    yield* releaseLease;
     // A host that ends devices itself (a Simlock lease at its maximum age) may still list a
     // session on a device it no longer routes; refresh it so every client drops that session.
     if (ready.devices.endsDevices) yield* devices.retryHost(ready.hostId).pipe(Effect.ignore);
@@ -265,9 +276,9 @@ const handler = Effect.gen(function* () {
         upstreamHeaders,
       ),
       invalidated.pipe(Effect.as(HttpServerResponse.empty())),
-    );
+    ).pipe(Effect.ensuring(releaseLease));
   }
-  return yield* proxyHttp(request, upstreamUrl, invalidated, upstreamHeaders);
+  return yield* proxyHttp(request, upstreamUrl, invalidated, upstreamHeaders, releaseLease);
 });
 
 export const layer = HttpRouter.add("*", `${DeviceService.DEVICE_HUB_ROUTE_PREFIX}/*`, handler);
